@@ -13,6 +13,7 @@ Follow these steps to set up and use NC Messenger:
 - `nc` (netcat) installed and available in your PATH
 	- On macOS, `nc` is usually pre-installed
 	- On Linux, install with your package manager (e.g., `sudo apt install netcat`)
+ - Git
 
 ### Installation
 
