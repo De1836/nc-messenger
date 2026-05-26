@@ -1,0 +1,295 @@
+#!/usr/bin/env python3
+import os
+import subprocess
+import threading
+import sys
+import curses
+import queue
+import time
+
+def get_ip():
+    """Get local IP address"""
+    try:
+        return os.popen("ipconfig getifaddr en0").read().strip()
+    except:
+        try:
+            return os.popen("ipconfig getifaddr en1").read().strip()
+        except:
+            return "127.0.0.1"
+
+def get_username(stdscr):
+    """Get username from user using curses"""
+    curses.curs_set(1)
+    stdscr.clear()
+    stdscr.addstr(0, 0, "NC Messenger v1.0", curses.A_BOLD)
+    stdscr.addstr(1, 0, "Terminal-based Chat Application")
+    stdscr.addstr(3, 0, "Enter your username: ")
+    stdscr.refresh()
+    
+    curses.echo()
+    username = stdscr.getstr().decode('utf-8').strip()
+    curses.noecho()
+    
+    while not username:
+        stdscr.addstr(4, 0, "Username cannot be empty")
+        stdscr.addstr(3, 20, " " * 20)
+        stdscr.move(3, 20)
+        stdscr.refresh()
+        username = stdscr.getstr().decode('utf-8').strip()
+    
+    return username
+
+def userHosting(stdscr):
+    """Ask if user wants to host using curses"""
+    stdscr.clear()
+    stdscr.addstr(0, 0, "Host the server? (y/n): ")
+    stdscr.refresh()
+    
+    curses.echo()
+    choice = stdscr.getstr().decode('utf-8').strip().lower()
+    curses.noecho()
+    
+    while choice not in ['y', 'n']:
+        stdscr.addstr(1, 0, "Please enter 'y' or 'n'")
+        stdscr.addstr(0, 22, " " * 10)
+        stdscr.move(0, 22)
+        stdscr.refresh()
+        choice = stdscr.getstr().decode('utf-8').strip().lower()
+    
+    return choice == 'y'
+
+def get_port(stdscr):
+    """Get port number from user using curses"""
+    stdscr.clear()
+    stdscr.addstr(0, 0, "Enter port number (default 9999): ")
+    stdscr.refresh()
+    
+    curses.echo()
+    port = stdscr.getstr().decode('utf-8').strip()
+    curses.noecho()
+    
+    if not port:
+        return "9999"
+    
+    while not (port.isdigit() and 1024 <= int(port) <= 65535):
+        stdscr.addstr(1, 0, "Please enter a valid port number (1024-65535)")
+        stdscr.addstr(0, 35, " " * 20)
+        stdscr.move(0, 35)
+        stdscr.refresh()
+        port = stdscr.getstr().decode('utf-8').strip()
+        if not port:
+            return "9999"
+    
+    return port
+
+def get_server_ip(stdscr):
+    """Get server IP address from user using curses"""
+    stdscr.clear()
+    stdscr.addstr(0, 0, "Enter server IP address: ")
+    stdscr.refresh()
+    
+    curses.echo()
+    ip = stdscr.getstr().decode('utf-8').strip()
+    curses.noecho()
+    
+    while not ip:
+        stdscr.addstr(1, 0, "IP address cannot be empty")
+        stdscr.addstr(0, 25, " " * 20)
+        stdscr.move(0, 25)
+        stdscr.refresh()
+        ip = stdscr.getstr().decode('utf-8').strip()
+    
+    return ip
+
+def chat_ui(stdscr, process, username, is_server):
+    """Main chat UI using curses"""
+    # Initialize colors with dark theme
+    curses.start_color()
+    curses.init_pair(1, curses.COLOR_CYAN, curses.COLOR_BLACK)    # Input
+    curses.init_pair(2, curses.COLOR_MAGENTA, curses.COLOR_BLACK) # Username
+    curses.init_pair(3, curses.COLOR_YELLOW, curses.COLOR_BLACK)   # System
+    curses.init_pair(4, curses.COLOR_GREEN, curses.COLOR_BLACK)   # Success
+    curses.init_pair(5, curses.COLOR_WHITE, curses.COLOR_BLACK)   # Normal
+    curses.init_pair(6, curses.COLOR_BLACK, curses.COLOR_CYAN)    # Status bar
+    curses.init_pair(7, curses.COLOR_BLACK, curses.COLOR_MAGENTA) # Header
+    curses.init_pair(8, curses.COLOR_BLACK, curses.COLOR_BLACK)   # Dark background
+    
+    # Setup windows
+    height, width = stdscr.getmaxyx()
+    status_height = 1
+    input_height = 3
+    msg_height = height - status_height - input_height
+    msg_win = curses.newwin(msg_height, width, 0, 0)
+    input_win = curses.newwin(input_height, width, msg_height, 0)
+    status_win = curses.newwin(status_height, width, msg_height + input_height, 0)
+    
+    msg_win.scrollok(True)
+    input_win.scrollok(True)
+    
+    # Message queue
+    message_queue = queue.Queue()
+    input_buffer = ""
+    
+    def receive_messages():
+        """Receive messages in background thread"""
+        try:
+            while True:
+                line = process.stdout.readline()
+                if not line:
+                    message_queue.put(("[SYSTEM] Connection closed by remote peer.", "system"))
+                    process.terminate()
+                    return
+                
+                # Parse the message (format: "username: message")
+                if ':' in line:
+                    parts = line.strip().split(':', 1)
+                    if len(parts) == 2:
+                        sender, msg = parts
+                        message_queue.put((f"{sender}: {msg}", "message"))
+                    else:
+                        message_queue.put((line.strip(), "normal"))
+                else:
+                    message_queue.put((line.strip(), "normal"))
+        except:
+            pass
+    
+    # Start receive thread
+    receive_thread = threading.Thread(target=receive_messages)
+    receive_thread.daemon = True
+    receive_thread.start()
+    
+    # Initial messages
+    msg_win.bkgd(curses.color_pair(8))
+    
+    # Add header
+    msg_win.addstr("═" * width, curses.color_pair(7))
+    msg_win.addstr(f" NC Messenger v1.0 - {username} ", curses.color_pair(7) | curses.A_BOLD)
+    msg_win.addstr("═" * (width - 20 - len(username)), curses.color_pair(7))
+    msg_win.addstr("\n", curses.color_pair(7))
+    
+    if is_server:
+        msg_win.addstr(f"[SYSTEM] Server listening\n", curses.color_pair(3))
+        msg_win.addstr(f"[SYSTEM] Your IP: {get_ip()}\n", curses.color_pair(3))
+        msg_win.addstr(f"[SYSTEM] Waiting for connection...\n", curses.color_pair(3))
+    else:
+        msg_win.addstr(f"[SYSTEM] Connected to server\n", curses.color_pair(4))
+    
+    msg_win.addstr(f"[SYSTEM] Type /quit to exit, /clear to clear screen\n", curses.color_pair(3))
+    msg_win.refresh()
+    
+    curses.curs_set(1)
+    input_win.move(1, 2)
+    
+    # Set nodelay for non-blocking input
+    stdscr.nodelay(True)
+    
+    # Draw status bar
+    status_win.bkgd(curses.color_pair(6))
+    status_win.addstr(0, 0, " Ctrl+C: Quit  /quit: Exit  /clear: Clear ", curses.color_pair(6))
+    status_win.refresh()
+    
+    while True:
+        # Check for incoming messages
+        while not message_queue.empty():
+            msg, msg_type = message_queue.get_nowait()
+            
+            if msg_type == "system":
+                msg_win.addstr(f"{msg}\n", curses.color_pair(3))
+            elif msg_type == "message":
+                parts = msg.split(':', 1)
+                if len(parts) == 2:
+                    sender, content = parts
+                    msg_win.addstr(f"{sender}", curses.color_pair(2) | curses.A_BOLD)
+                    msg_win.addstr(f": {content}\n", curses.color_pair(5))
+                else:
+                    msg_win.addstr(f"{msg}\n", curses.color_pair(5))
+            else:
+                msg_win.addstr(f"{msg}\n", curses.color_pair(5))
+            
+            msg_win.refresh()
+        
+        # Handle input
+        try:
+            input_win.clear()
+            input_win.bkgd(curses.color_pair(8))
+            input_win.addstr(0, 0, " " * width, curses.color_pair(8))
+            input_win.addstr(1, 0, "> ", curses.color_pair(1))
+            input_win.addstr(1, 2, input_buffer)
+            input_win.addstr(2, 0, " " * width, curses.color_pair(8))
+            input_win.refresh()
+            
+            char = stdscr.getch()
+            
+            # Handle no key press in nodelay mode
+            if char == -1:
+                time.sleep(0.01)  # Small sleep to prevent CPU hogging
+                continue
+            
+            if char == curses.KEY_ENTER or char == 10:  # Enter key
+                if input_buffer.lower() == '/quit':
+                    process.terminate()
+                    break
+                elif input_buffer.lower() == '/clear':
+                    msg_win.clear()
+                    msg_win.refresh()
+                elif input_buffer.strip():
+                    process.stdin.write(f"<{username}> {input_buffer}\n")
+                    process.stdin.flush()
+                    # Echo own message
+                    msg_win.addstr(f"<{username}>", curses.color_pair(2) | curses.A_BOLD)
+                    msg_win.addstr(f": {input_buffer}\n", curses.color_pair(5))
+                    msg_win.refresh()
+                input_buffer = ""
+            elif char == curses.KEY_BACKSPACE or char == 127:  # Backspace
+                input_buffer = input_buffer[:-1]
+            elif char >= 32 and char <= 126:  # Printable characters
+                input_buffer += chr(char)
+            elif char == curses.KEY_RESIZE:
+                # Handle window resize
+                height, width = stdscr.getmaxyx()
+                msg_height = height - 3
+                msg_win.resize(msg_height, width)
+                input_win.resize(3, width)
+                input_win.move(msg_height, 0)
+        
+        except KeyboardInterrupt:
+            process.terminate()
+            break
+        except:
+            break
+    
+    curses.endwin()
+
+def main(stdscr):
+    """Main function using curses"""
+    # Get user details
+    username = get_username(stdscr)
+    
+    hosting = userHosting(stdscr)
+    port = get_port(stdscr)
+    
+    if hosting:
+        process = subprocess.Popen(
+            ["nc", "-l", port],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True
+        )
+        chat_ui(stdscr, process, username, True)
+    else:
+        server_ip = get_server_ip(stdscr)
+        process = subprocess.Popen(
+            ["nc", server_ip, port],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True
+        )
+        chat_ui(stdscr, process, username, False)
+
+if __name__ == "__main__":
+    try:
+        curses.wrapper(main)
+    except KeyboardInterrupt:
+        sys.exit(0)
